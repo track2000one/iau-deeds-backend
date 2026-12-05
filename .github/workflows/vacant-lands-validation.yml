@@ -56,9 +56,13 @@ jobs:
         run: node --check src/routes/vacant-lands.routes.js
       - name: Test vacant land API against isolated PostgreSQL
         run: node --test tests/vacant-lands.integration.test.js
+      - name: Verify Digital Twin additive DDL and permission isolation
+        run: node tests/digital-twin-postgres-check.mjs
       - name: Simulate missing VacantLand table in disposable database only
         run: |
-          printf 'DROP TABLE public."VacantLand"; DROP TYPE public."VacantLandStatus";' |
+          # Remove only the GIS test tables before simulating the pre-migration database.
+          # No CASCADE; this workflow uses the disposable localhost database above.
+          printf 'DROP TABLE public."DigitalTwinFeature"; DROP TABLE public."DigitalTwinMap"; DROP TABLE public."VacantLand"; DROP TYPE public."VacantLandStatus";' |
             npx prisma db execute --stdin --schema prisma/schema.prisma
       - name: Verify read-only deed preflight and blocked commits before migration
         run: node tests/vacant-land-preflight-no-table.mjs
