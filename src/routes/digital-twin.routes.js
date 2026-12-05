@@ -12,16 +12,20 @@ import { campusCatalog, campusKey, campusCode, sameCampus, editableCampusMap, jp
 
 import { propertyIntelligence } from '../services/digitalTwinIntelligence.service.js';
 
+import { digitalTwinReadiness } from '../services/digitalTwinReadiness.service.js';
+
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
   Boolean(user?.permissions?.some(p => p.module === module && p.canView));
-const buildingAccess = (user) => canView(user, 'central_buildings') || canView(user, 'mosques');
+// Mosque-only assignments do not imply access to the entire central registry.
+const buildingAccess = (user) => canView(user, 'central_buildings');
 const landAccess = (user) => canView(user, 'vacant_lands');
 const allowGIS = (req, res, next) => {
   if (!buildingAccess(req.authUser) && !landAccess(req.authUser)) return res.status(403).json({ message: 'لا تملك صلاحية عرض الخريطة' });
   next();
 };
 router.use(allowGIS);
+router.use((_req,res,next)=>{res.set('Cache-Control','private, no-store');next();});
 const visibleStatus = user => user.role === 'admin' ? { in: ['draft', 'published'] } : 'published';
 const mapSelect = { id: true, code: true, name: true, campus: true, coordinateSpace: true, imageWidth: true, imageHeight: true, sourceSha256: true, status: true, updatedAt: true };
 router.get('/maps', async (req, res, next) => {
@@ -218,5 +222,8 @@ router.get('/properties/:kind/:id/intelligence',async(req,res,next)=>{
   if(result.status!==200)return res.status(result.status).json({message:result.message});
   res.json(result.data);
  }catch(e){if(e?.code==='P2021')return res.status(503).json({message:'سجل العقار غير مهيأ في قاعدة البيانات'});next(e);}
+});
+router.get('/readiness',adminOnly,async(req,res,next)=>{
+ try{res.json(await digitalTwinReadiness(prisma));}catch(e){next(e);}
 });
 export default router;
