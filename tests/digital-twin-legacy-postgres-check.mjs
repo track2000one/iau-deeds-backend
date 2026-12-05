@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { prisma } from '../src/prisma.js';
+import { digitalTwinReadiness } from '../src/services/digitalTwinReadiness.service.js';
 import { ensureDigitalTwinFoundation } from '../src/services/digitalTwinFoundation.service.js';
 
 const db = new URL(process.env.DATABASE_URL || '');
@@ -17,6 +18,12 @@ try {
   await ensureDigitalTwinFoundation(prisma);
   assert.equal(await check(), null);
   assert.deepEqual(await counts(), before);
+  const readiness=await digitalTwinReadiness(prisma);
+  assert.equal(readiness.storage.vacantLand,false);
+  assert.equal(readiness.storage.maps,true);
+  assert.equal(readiness.storage.features,true);
+  assert.equal(readiness.storage.assetFinancialColumns,5);
+  assert.equal(readiness.limits.publicationWorkflow,false);
   const map = await prisma.digitalTwinMap.create({data:{code:'ci-legacy-only',name:'CI legacy',campus:'CI'}});
   const geometry={type:'Point',coordinates:[0.2,0.3]};
   const feature=await prisma.digitalTwinFeature.create({data:{mapId:map.id,kind:'unregistered',geometry}});
