@@ -4,6 +4,8 @@ import { prisma } from '../prisma.js';
 import { z } from 'zod';
 import { validateDigitalTwinGeometry } from '../services/digitalTwinGeometry.service.js';
 
+import { validateDraftPolygon } from '../services/digitalTwinDraftPolygon.service.js';
+
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
   Boolean(user?.permissions?.some(p => p.module === module && p.canView));
@@ -22,7 +24,7 @@ router.get('/maps', async (req, res, next) => {
       where: { status: visibleStatus(req.authUser) }, select: mapSelect,
       orderBy: [{ campus: 'asc' }, { code: 'asc' }], take: 100,
     });
-    res.json({ maps, capabilities: { imageNormalized: true, wgs84: true, editing: false, pointLinking: req.authUser.role === 'admin', surveyMeasurements: false } });
+    res.json({ maps, capabilities: { imageNormalized: true, wgs84: true, editing: req.authUser.role === 'admin', pointLinking: req.authUser.role === 'admin', surveyMeasurements: false } });
   } catch (error) { next(error); }
 });
 // Phase 03: immutable approved C1 source; no public URL, no coordinate guessing.
@@ -62,7 +64,7 @@ router.get('/maps/:id/features', async (req, res, next) => {
     if (landAccess(req.authUser)) kinds.push('vacant_land');
     const rows = await prisma.digitalTwinFeature.findMany({
       where: { mapId: map.id, status: visibleStatus(req.authUser), kind: { in: kinds } },
-      select: { id: true, kind: true, label: true, geometry: true, status: true, buildingId: true, vacantLandId: true },
+      select: { id: true, kind: true, label: true, geometry: true, status: true, buildingId: true, vacantLandId: true, updatedAt: true },
       orderBy: { id: 'asc' }, take: 501,
     });
     // Avoid an apparently complete map when a response limit is exceeded.
@@ -73,13 +75,15 @@ router.get('/maps/:id/features', async (req, res, next) => {
 
 // Phase 04: explicit, reviewed-by-operator point associations. No auto-matching,
 // cadastral boundary edits, or changes to the original registry records.
+const vertexInput=z.tuple([z.number().finite().min(0).max(1),z.number().finite().min(0).max(1)]);
 const linkInput=z.object({
   kind:z.enum(['building','vacant_land','unregistered']),
   recordId:z.string().trim().min(1).max(200).optional(),
   label:z.string().trim().min(1).max(200).optional(),
-  coordinates:z.tuple([z.number().finite().min(0).max(1),z.number().finite().min(0).max(1)]),
+  coordinates:vertexInput.optional(),
+  vertices:z.array(vertexInput).min(3).max(200).optional(),
   confirmed:z.literal(true),
-}).strict();
+}).strict().refine(v=>Boolean(v.coordinates)!==Boolean(v.vertices));
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const adminOnly=(req,res,next)=>req.authUser.role==='admin'?next():res.status(403).json({message:'الربط المكاني متاح للمسؤول فقط'});
 const westCampus=value=>{
@@ -112,8 +116,8 @@ router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${req.params.id})::bigint)::text AS locked`;
       const map=await tx.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',coordinateSpace:'image_normalized',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true,sourceName:true}});
       if(!map)fail(409,'مخطط C1 الأصلي غير متوفر كمسودة قابلة للربط');
-      const coordinates=input.coordinates.map(v=>Math.round(v*1000000)/1000000);
-      const geometry=validateDigitalTwinGeometry({type:'Point',coordinates},'image_normalized');
+      const coordinates=input.coordinates?.map(v=>Math.round(v*1000000)/1000000);
+      const geometry=input.vertices?validateDraftPolygon(input.vertices):validateDigitalTwinGeometry({type:'Point',coordinates},'image_normalized');
       let buildingId=null,vacantLandId=null,label=input.label??null;
       if(input.kind==='unregistered'){
         if(input.recordId||!label)fail(400,'الموقع غير المدرج يحتاج وصفًا ولا يقبل معرف سجل');
@@ -137,12 +141,36 @@ router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
       const existing=await tx.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']}},select:{id:true,kind:true,buildingId:true,vacantLandId:true,geometry:true},take:501});
       if(existing.length>=500)fail(409,'بلغ المخطط الحد الحالي للأشكال');
       if(existing.some(f=>(buildingId&&f.buildingId===buildingId)||(vacantLandId&&f.vacantLandId===vacantLandId)))fail(409,'السجل مرتبط بالفعل بهذا المخطط');
-      if(existing.some(f=>f.geometry?.type==='Point'&&Array.isArray(f.geometry.coordinates)&&Math.abs(f.geometry.coordinates[0]-coordinates[0])<0.000001&&Math.abs(f.geometry.coordinates[1]-coordinates[1])<0.000001))fail(409,'يوجد ارتباط عند النقطة نفسها');
+      if(coordinates&&existing.some(f=>f.geometry?.type==='Point'&&Array.isArray(f.geometry.coordinates)&&Math.abs(f.geometry.coordinates[0]-coordinates[0])<0.000001&&Math.abs(f.geometry.coordinates[1]-coordinates[1])<0.000001))fail(409,'يوجد ارتباط عند النقطة نفسها');
+      if(existing.some(f=>JSON.stringify(f.geometry)===JSON.stringify(geometry)))fail(409,'الشكل مطابق لارتباط موجود');
       const feature=await tx.digitalTwinFeature.create({data:{mapId:map.id,kind:input.kind,label,geometry,sourceName:map.sourceName,status:'draft',buildingId,vacantLandId,createdBy:req.authUser.id,updatedBy:req.authUser.id}});
-      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'create',module:'digital_twin',entity:'map_point_link',entityId:feature.id,entityLabel:label,description:'ربط نقطة صورية بالسجل كمسودة',details:{mapId:map.id,kind:input.kind,buildingId,vacantLandId,coordinateSpace:'image_normalized',coordinates}}});
+      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'create',module:'digital_twin',entity:'map_point_link',entityId:feature.id,entityLabel:label,description:input.vertices?'ربط مضلع صوري بالسجل كمسودة':'ربط نقطة صورية بالسجل كمسودة',details:{mapId:map.id,kind:input.kind,buildingId,vacantLandId,coordinateSpace:'image_normalized',geometry}}});
       return feature;
     },{timeout:15000});
     return res.status(201).json(result);
+  }catch(e){if(e?.status>=400&&e.status<500)return res.status(e.status).json({message:e.message});next(e);}
+});
+// Editing changes geometry only, preserving the canonical association and its audit history.
+const polygonEdit=z.object({vertices:z.array(vertexInput).min(3).max(200),expectedUpdatedAt:z.string().datetime(),confirmed:z.literal(true)}).strict();
+router.patch('/maps/:id/features/:featureId/geometry',adminOnly,async(req,res,next)=>{
+  const parsed=polygonEdit.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({message:'بيانات تعديل المضلع غير صالحة'});
+  try{
+    const geometry=validateDraftPolygon(parsed.data.vertices);
+    const updated=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${req.params.id})::bigint)::text AS locked`;
+      const map=await tx.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',coordinateSpace:'image_normalized',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true}});
+      if(!map)fail(409,'المخطط ليس مسودة قابلة للتعديل');
+      const old=await tx.digitalTwinFeature.findFirst({where:{id:req.params.featureId,mapId:map.id,status:'draft'}});
+      if(!old)fail(404,'الشكل غير متوفر كمسودة');
+      if(old.updatedAt.toISOString()!==parsed.data.expectedUpdatedAt)fail(409,'تم تعديل الشكل من مستخدم آخر؛ حدّث الخريطة');
+      const siblings=await tx.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']},id:{not:old.id}},select:{geometry:true}});
+      if(siblings.some(f=>JSON.stringify(f.geometry)===JSON.stringify(geometry)))fail(409,'الشكل مطابق لارتباط موجود');
+      const result=await tx.digitalTwinFeature.update({where:{id:old.id},data:{geometry,updatedBy:req.authUser.id}});
+      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'update',module:'digital_twin',entity:'map_geometry',entityId:old.id,entityLabel:old.label,description:'تعديل مضلع صوري مع الحفاظ على السجل المرتبط',details:{mapId:map.id,before:old.geometry,after:geometry}}});
+      return result;
+    },{timeout:15000});
+    res.json(updated);
   }catch(e){if(e?.status>=400&&e.status<500)return res.status(e.status).json({message:e.message});next(e);}
 });
 export default router;
