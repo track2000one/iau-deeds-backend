@@ -1,6 +1,8 @@
 import { Router, raw } from 'express';
 import { createHash } from 'node:crypto';
 import { prisma } from '../prisma.js';
+import { z } from 'zod';
+import { validateDigitalTwinGeometry } from '../services/digitalTwinGeometry.service.js';
 
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
@@ -20,7 +22,7 @@ router.get('/maps', async (req, res, next) => {
       where: { status: visibleStatus(req.authUser) }, select: mapSelect,
       orderBy: [{ campus: 'asc' }, { code: 'asc' }], take: 100,
     });
-    res.json({ maps, capabilities: { imageNormalized: true, wgs84: true, editing: false, surveyMeasurements: false } });
+    res.json({ maps, capabilities: { imageNormalized: true, wgs84: true, editing: false, pointLinking: req.authUser.role === 'admin', surveyMeasurements: false } });
   } catch (error) { next(error); }
 });
 // Phase 03: immutable approved C1 source; no public URL, no coordinate guessing.
@@ -67,5 +69,80 @@ router.get('/maps/:id/features', async (req, res, next) => {
     if (rows.length > 500) return res.status(409).json({ message: 'تجاوزت الخريطة الحد الحالي للأشكال؛ يلزم تقسيم النطاق' });
     res.json({ map, features: rows });
   } catch (error) { next(error); }
+});
+
+// Phase 04: explicit, reviewed-by-operator point associations. No auto-matching,
+// cadastral boundary edits, or changes to the original registry records.
+const linkInput=z.object({
+  kind:z.enum(['building','vacant_land','unregistered']),
+  recordId:z.string().trim().min(1).max(200).optional(),
+  label:z.string().trim().min(1).max(200).optional(),
+  coordinates:z.tuple([z.number().finite().min(0).max(1),z.number().finite().min(0).max(1)]),
+  confirmed:z.literal(true),
+}).strict();
+const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
+const adminOnly=(req,res,next)=>req.authUser.role==='admin'?next():res.status(403).json({message:'الربط المكاني متاح للمسؤول فقط'});
+const westCampus=value=>{
+  const n=String(value??'').normalize('NFKC').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim();
+  return ['الغربي','الحرم الغربي','الحرم الجامعي الغربي','الراكة - الحرم الغربي','الراكة – الحرم الغربي','الراكة — الحرم الغربي','C1','C1-WEST'].includes(n);
+};
+router.get('/maps/:id/link-options',adminOnly,async(req,res,next)=>{
+  try{
+    const map=await prisma.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true}});
+    if(!map)return res.status(409).json({message:'مخطط C1 غير متوفر للربط'});
+    const [rows,links,availability]=await Promise.all([
+      prisma.mosqueBuilding.findMany({where:{deedId:{not:null},NOT:{buildingNumber:{startsWith:'IMP-'}}},select:{id:true,name:true,buildingNumber:true,campusLocation:true,city:true,district:true,deed:{select:{deedNumber:true}}},orderBy:[{buildingNumber:'asc'},{id:'asc'}]}),
+      prisma.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']}},select:{buildingId:true,vacantLandId:true}}),
+      prisma.$queryRaw`SELECT to_regclass('public."VacantLand"') IS NOT NULL AS available`
+    ]);
+    const linkedBuildings=new Set(links.map(l=>l.buildingId)),linkedLands=new Set(links.map(l=>l.vacantLandId));
+    const buildings=rows.filter(b=>westCampus(b.campusLocation)).map(b=>({...b,linked:linkedBuildings.has(b.id)}));
+    const landAvailable=Boolean(availability[0]?.available);
+    const lands=landAvailable?(await prisma.vacantLand.findMany({where:{status:'VERIFIED_VACANT'},select:{id:true,code:true,name:true,campus:true,deed:{select:{deedNumber:true}}},orderBy:{code:'asc'}})).filter(l=>westCampus(l.campus)).map(l=>({...l,linked:linkedLands.has(l.id)})):[];
+    res.json({buildings,lands,landAvailable});
+  }catch(e){next(e);}
+});
+router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
+  const parsed=linkInput.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({message:'حدد موقعًا صالحًا وسجلًا واضحًا وأكد المطابقة'});
+  const input=parsed.data;
+  try{
+    const result=await prisma.$transaction(async tx=>{
+      // Serialize link creation on this map, including repeated requests.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${req.params.id})::bigint)::text AS locked`;
+      const map=await tx.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',coordinateSpace:'image_normalized',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true,sourceName:true}});
+      if(!map)fail(409,'مخطط C1 الأصلي غير متوفر كمسودة قابلة للربط');
+      const coordinates=input.coordinates.map(v=>Math.round(v*1000000)/1000000);
+      const geometry=validateDigitalTwinGeometry({type:'Point',coordinates},'image_normalized');
+      let buildingId=null,vacantLandId=null,label=input.label??null;
+      if(input.kind==='unregistered'){
+        if(input.recordId||!label)fail(400,'الموقع غير المدرج يحتاج وصفًا ولا يقبل معرف سجل');
+      }else{
+        if(!input.recordId)fail(400,'اختر السجل الفعلي');
+        if(input.kind==='building'){
+          const b=await tx.mosqueBuilding.findUnique({where:{id:input.recordId},select:{id:true,name:true,buildingNumber:true,campusLocation:true,deedId:true}});
+          if(!b||!b.deedId||b.buildingNumber.startsWith('IMP-'))fail(404,'المبنى المعتمد غير متوفر');
+          if(!westCampus(b.campusLocation))fail(409,'موقع المبنى في السجل لا يطابق نطاق الحرم الغربي C1؛ راجع بياناته');
+          buildingId=b.id;label=[b.buildingNumber,b.name].filter(Boolean).join(' — ');
+        }else{
+          const [availability]=await tx.$queryRaw`SELECT to_regclass('public."VacantLand"') IS NOT NULL AS available`;
+          if(!availability?.available)fail(409,'ربط الأراضي الشاغرة غير متاح قبل تهيئة جدولها في الإنتاج');
+          const land=await tx.vacantLand.findUnique({where:{id:input.recordId},select:{id:true,code:true,name:true,campus:true,status:true}});
+          if(!land)fail(404,'الأرض غير متوفرة');
+          if(!westCampus(land.campus))fail(409,'الأرض لا تطابق نطاق الحرم الغربي C1');
+          if(land.status!=='VERIFIED_VACANT')fail(409,'الأرض غير معتمدة كشاغرة');
+          vacantLandId=land.id;label=[land.code,land.name].join(' — ');
+        }
+      }
+      const existing=await tx.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']}},select:{id:true,kind:true,buildingId:true,vacantLandId:true,geometry:true},take:501});
+      if(existing.length>=500)fail(409,'بلغ المخطط الحد الحالي للأشكال');
+      if(existing.some(f=>(buildingId&&f.buildingId===buildingId)||(vacantLandId&&f.vacantLandId===vacantLandId)))fail(409,'السجل مرتبط بالفعل بهذا المخطط');
+      if(existing.some(f=>f.geometry?.type==='Point'&&Array.isArray(f.geometry.coordinates)&&Math.abs(f.geometry.coordinates[0]-coordinates[0])<0.000001&&Math.abs(f.geometry.coordinates[1]-coordinates[1])<0.000001))fail(409,'يوجد ارتباط عند النقطة نفسها');
+      const feature=await tx.digitalTwinFeature.create({data:{mapId:map.id,kind:input.kind,label,geometry,sourceName:map.sourceName,status:'draft',buildingId,vacantLandId,createdBy:req.authUser.id,updatedBy:req.authUser.id}});
+      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'create',module:'digital_twin',entity:'map_point_link',entityId:feature.id,entityLabel:label,description:'ربط نقطة صورية بالسجل كمسودة',details:{mapId:map.id,kind:input.kind,buildingId,vacantLandId,coordinateSpace:'image_normalized',coordinates}}});
+      return feature;
+    },{timeout:15000});
+    return res.status(201).json(result);
+  }catch(e){if(e?.status>=400&&e.status<500)return res.status(e.status).json({message:e.message});next(e);}
 });
 export default router;

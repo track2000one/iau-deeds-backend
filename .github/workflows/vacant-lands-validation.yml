@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - 'src/routes/vacant-lands.routes.js'
+      - 'src/routes/digital-twin.routes.js'
+      - 'tests/digital-twin-postgres-check.mjs'
       - 'src/services/vacant-lands-linkage.service.js'
       - 'tests/vacant-land-preflight-no-table.mjs'
       - 'src/app.js'
