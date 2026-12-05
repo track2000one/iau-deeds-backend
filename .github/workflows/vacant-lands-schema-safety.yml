@@ -80,6 +80,12 @@ jobs:
               /^ALTER TABLE "MosqueBuilding" ADD COLUMN "documents" JSONB;?$/i,
               /^ALTER TABLE "MosqueBuilding" ADD COLUMN "registrationAt" TIMESTAMP\(3\);?$/i,
             ];
+            // Only the two nullable DigitalTwinMap source columns, no other SQL.
+            const gisSourceColumns = /^ALTER TABLE "DigitalTwinMap" ADD COLUMN "sourceBytes" BYTEA, ADD COLUMN "sourceSha256" TEXT;?$/i;
+            if (gisSourceColumns.test(normalized)) {
+              console.log('Approved exact nullable GIS source columns; existing data preserved.');
+              process.exit(0);
+            }
             if (!allowed.some((pattern) => pattern.test(normalized))) {
               throw new Error('Unexpected schema change: only approved nullable MosqueBuilding columns are allowed.');
             }

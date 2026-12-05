@@ -75,6 +75,15 @@ try {
   assert.deepEqual(await kinds(lands),['unregistered','vacant_land']);
   assert.deepEqual(await kinds(admin),['building','unregistered','unregistered','vacant_land']);
   assert.equal((await request('/maps',admin,'POST')).status,404);
+  const upload = async actor => fetch('http://127.0.0.1:'+server.address().port+'/api/digital-twin/maps/c1-source',{
+    method:'POST',headers:{'content-type':'image/jpeg',...(actor?{authorization:'Bearer '+signAccessToken(actor)}:{})},body:Buffer.from('not the original')
+  });
+  assert.equal((await upload(null)).status,401);
+  assert.equal((await upload(buildings)).status,403);
+  assert.equal((await upload(admin)).status,400);
+  assert.equal(await prisma.digitalTwinMap.count({where:{code:'C1-WEST'}}),0);
+  assert.equal((await request('/maps/'+map.id+'/source',admin)).status,404);
+  assert.equal((await request('/maps/'+draft.id+'/source',buildings)).status,404);
   console.log('GIS bootstrap, idempotence, constraints, unchanged registry counts and API permission isolation passed.');
   // Clean synthetic fixtures only; the legacy simulation drops the empty test tables next.
   await prisma.digitalTwinFeature.deleteMany({where:{mapId:map.id}});
