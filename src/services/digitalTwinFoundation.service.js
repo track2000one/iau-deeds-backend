@@ -41,6 +41,27 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
       ),
       CONSTRAINT "DigitalTwinFeature_status_check" CHECK ("status" IN ('draft', 'published', 'archived'))
     )`;
+    // Prisma db push may have created the tables before this startup hook.
+    // Install the checks even when the tables already existed.
+    await tx.$executeRaw`DO $
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinMap"'::regclass AND conname = 'DigitalTwinMap_coordinateSpace_check') THEN
+        ALTER TABLE "DigitalTwinMap" ADD CONSTRAINT "DigitalTwinMap_coordinateSpace_check" CHECK ("coordinateSpace" IN ('image_normalized', 'wgs84'));
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinMap"'::regclass AND conname = 'DigitalTwinMap_status_check') THEN
+        ALTER TABLE "DigitalTwinMap" ADD CONSTRAINT "DigitalTwinMap_status_check" CHECK ("status" IN ('draft', 'published', 'archived'));
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_kind_link_check') THEN
+        ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_kind_link_check" CHECK (
+          ("kind" = 'building' AND "buildingId" IS NOT NULL AND "vacantLandId" IS NULL) OR
+          ("kind" = 'vacant_land' AND "vacantLandId" IS NOT NULL AND "buildingId" IS NULL) OR
+          ("kind" = 'unregistered' AND "buildingId" IS NULL AND "vacantLandId" IS NULL)
+        );
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_status_check') THEN
+        ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_status_check" CHECK ("status" IN ('draft', 'published', 'archived'));
+      END IF;
+    END $`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinMap_campus_status_idx" ON "DigitalTwinMap"("campus", "status")`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinFeature_mapId_status_idx" ON "DigitalTwinFeature"("mapId", "status")`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinFeature_buildingId_idx" ON "DigitalTwinFeature"("buildingId")`;
