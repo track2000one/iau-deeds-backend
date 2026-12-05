@@ -6,6 +6,7 @@ import morgan from 'morgan';
 import healthRoutes from './routes/health.routes.js';
 import deedsRoutes from './routes/deeds.routes.js';
 import vacantLandsRoutes from './routes/vacant-lands.routes.js';
+import digitalTwinRoutes from './routes/digital-twin.routes.js';
 import attachmentsRoutes from './routes/attachments.routes.js';
 import uploadsRoutes from './routes/uploads.routes.js';
 import recordsRoutes from './routes/records.routes.js';
@@ -93,6 +94,7 @@ app.get('/', (_req, res) => {
 
 app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/api/digital-twin', requireAuth, digitalTwinRoutes);
 app.use('/api/mosques/public', mosquesPublicRoutes);
 
 app.use('/api/audit', requireAuth, requireAdmin, auditRoutes);
