@@ -1052,6 +1052,8 @@ model MosqueBuilding {
 
   // A building number may occur under different deeds; prevent duplicates per deed.
   // deedId is nullable only for legacy/pending-import records.
+  digitalTwinFeatures DigitalTwinFeature[]
+
   @@unique([buildingNumber, deedId], map: "mosque_building_number_deed_key")
   @@index([deedId])
   @@index([region])
@@ -2512,8 +2514,53 @@ model VacantLand {
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
+  digitalTwinFeatures DigitalTwinFeature[]
+
   @@index([deedId])
   @@index([campus])
   @@index([status])
   @@index([createdAt])
+}
+
+// IAU Digital Twin — Phase 01. Mapping metadata only, never cadastral title.
+model DigitalTwinMap {
+  id               String   @id @default(cuid())
+  code             String   @unique
+  name             String
+  campus           String
+  coordinateSpace  String   @default("image_normalized")
+  sourceName       String?
+  imageWidth       Int?
+  imageHeight      Int?
+  calibration      Json?
+  status           String   @default("draft")
+  createdBy        String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  features         DigitalTwinFeature[]
+  @@index([campus, status])
+}
+
+model DigitalTwinFeature {
+  id             String   @id @default(cuid())
+  mapId          String
+  map            DigitalTwinMap @relation(fields: [mapId], references: [id], onDelete: Restrict)
+  kind           String
+  label          String?
+  geometry       Json
+  sourceName     String?
+  status         String   @default("draft")
+  buildingId     String?
+  building       MosqueBuilding? @relation(fields: [buildingId], references: [id], onDelete: Restrict)
+  vacantLandId   String?
+  vacantLand     VacantLand? @relation(fields: [vacantLandId], references: [id], onDelete: Restrict)
+  createdBy      String?
+  updatedBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([mapId, status])
+  @@index([buildingId])
+  @@index([vacantLandId])
 }
