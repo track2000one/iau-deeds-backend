@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/prisma.js';
 import { app } from '../src/app.js';
 import { signAccessToken } from '../src/security/auth.js';
+import { ensureAssetFinancialColumns } from '../src/services/digitalTwinReadiness.service.js';
 import { ensureDigitalTwinFoundation } from '../src/services/digitalTwinFoundation.service.js';
 
 // Destructive setup is restricted to the disposable CI database, never production.
@@ -22,6 +23,17 @@ try {
   await prisma.$executeRaw`DROP TABLE public."DigitalTwinMap"`;
   const counts = async () => Promise.all([prisma.mosqueBuilding.count(), prisma.vacantLand.count(), prisma.deed.count(), prisma.asset.count()]);
   const before = await counts();
+  // Only disposable CI DB: simulate the missing approved optional columns.
+  const assetFixture=await prisma.asset.create({data:{name:'GIS legacy asset',category:'test',location:null}});
+  await prisma.$executeRaw`ALTER TABLE public."Asset" DROP COLUMN "location", DROP COLUMN "depreciationAmount", DROP COLUMN "accumulatedDepreciation", DROP COLUMN "residualValue", DROP COLUMN "netBookValue"`;
+  await ensureAssetFinancialColumns(prisma);
+  await ensureAssetFinancialColumns(prisma);
+  const restored=await prisma.asset.findUnique({where:{id:assetFixture.id}});
+  assert.equal(restored.name,'GIS legacy asset');
+  assert.equal(restored.location,null);
+  assert.equal(restored.netBookValue,null);
+  await prisma.asset.delete({where:{id:assetFixture.id}});
+
   await ensureDigitalTwinFoundation(prisma);
   await ensureDigitalTwinFoundation(prisma);
   assert.deepEqual(await counts(), before);
@@ -59,6 +71,17 @@ try {
     return {status:response.status,data:await response.json()};
   };
   assert.equal((await request('/maps')).status,401);
+  assert.equal((await request('/readiness')).status,401);
+  assert.equal((await request('/readiness',buildings)).status,403);
+  const ready=await request('/readiness',admin);
+  assert.equal(ready.status,200);
+  assert.equal(ready.data.storage.assetFinancialColumns,5);
+  assert.equal(ready.data.storage.vacantLand,true);
+  assert.equal(ready.data.scope,'read_only_storage_counts');
+  const mosqueOnly=await user('-mosque','mosques');
+  assert.equal((await request('/maps',mosqueOnly)).status,403);
+  await prisma.appUser.delete({where:{id:mosqueOnly.id}});
+
   assert.equal((await request('/maps',restricted)).status,403);
   const published=await request('/maps',buildings);
   assert.equal(published.status,200);
