@@ -34,7 +34,11 @@ router.post('/maps/c1-source', (req,res,next)=>{
       return res.status(400).json({message:'يرجى اختيار ملف الحرم الغربي الأصلي المعتمد دون تعديل أو ضغط'});
     const existing=await prisma.digitalTwinMap.findUnique({where:{code:'C1-WEST'},select:mapSelect});
     if(existing)return res.status(409).json({message:'مخطط C1 مسجل مسبقًا؛ لا يسمح باستبدال المصدر في هذه المرحلة'});
-    const map=await prisma.digitalTwinMap.create({data:{code:'C1-WEST',name:'الراكة — الحرم الغربي C1',campus:'الحرم الغربي',coordinateSpace:'image_normalized',sourceName:'الحرم الغربي.jpeg',imageWidth:1600,imageHeight:914,sourceBytes:req.body,sourceSha256:C1_SHA,status:'draft',createdBy:req.authUser.id},select:mapSelect});
+    const map=await prisma.$transaction(async tx=>{
+      const created=await tx.digitalTwinMap.create({data:{code:'C1-WEST',name:'الراكة — الحرم الغربي C1',campus:'الحرم الغربي',coordinateSpace:'image_normalized',sourceName:'الحرم الغربي.jpeg',imageWidth:1600,imageHeight:914,sourceBytes:req.body,sourceSha256:C1_SHA,status:'draft',createdBy:req.authUser.id},select:mapSelect});
+      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'create',module:'digital_twin',entity:'campus_map',entityId:created.id,entityLabel:created.name,description:'رفع المخطط الأصلي C1 كمسودة',details:{sha256:C1_SHA,bytes:424493,width:1600,height:914}}});
+      return created;
+    });
     return res.status(201).json(map);
   }catch(e){if(e?.code==='P2002')return res.status(409).json({message:'مخطط C1 مسجل مسبقًا'});next(e);}
 });
