@@ -10,6 +10,8 @@ import { propertyIntegration } from '../services/digitalTwinIntegration.service.
 
 import { campusCatalog, campusKey, campusCode, sameCampus, editableCampusMap, jpegDimensions } from '../services/digitalTwinCampus.service.js';
 
+import { propertyIntelligence } from '../services/digitalTwinIntelligence.service.js';
+
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
   Boolean(user?.permissions?.some(p => p.module === module && p.canView));
@@ -208,5 +210,13 @@ router.get('/properties/:kind/:id/integration',async(req,res,next)=>{
     if(result.status!==200)return res.status(result.status).json({message:result.message});
     res.json(result.data);
   }catch(e){if(e?.code==='P2021')return res.status(503).json({message:'سجل العقار غير مهيأ في قاعدة البيانات'});next(e);}
+});
+router.get('/properties/:kind/:id/intelligence',async(req,res,next)=>{
+ try{
+  const result=await propertyIntelligence(prisma,req.authUser,req.params.kind,req.params.id);
+  res.set('Cache-Control','private, no-store');
+  if(result.status!==200)return res.status(result.status).json({message:result.message});
+  res.json(result.data);
+ }catch(e){if(e?.code==='P2021')return res.status(503).json({message:'سجل العقار غير مهيأ في قاعدة البيانات'});next(e);}
 });
 export default router;
