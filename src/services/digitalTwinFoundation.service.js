@@ -43,7 +43,7 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
     )`;
     // Prisma db push may have created the tables before this startup hook.
     // Install the checks even when the tables already existed.
-    await tx.$executeRaw`DO $
+    await tx.$executeRaw`DO $gis$
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinMap"'::regclass AND conname = 'DigitalTwinMap_coordinateSpace_check') THEN
         ALTER TABLE "DigitalTwinMap" ADD CONSTRAINT "DigitalTwinMap_coordinateSpace_check" CHECK ("coordinateSpace" IN ('image_normalized', 'wgs84'));
@@ -61,7 +61,7 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_status_check') THEN
         ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_status_check" CHECK ("status" IN ('draft', 'published', 'archived'));
       END IF;
-    END $`;
+    END $gis$`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinMap_campus_status_idx" ON "DigitalTwinMap"("campus", "status")`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinFeature_mapId_status_idx" ON "DigitalTwinFeature"("mapId", "status")`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinFeature_buildingId_idx" ON "DigitalTwinFeature"("buildingId")`;
