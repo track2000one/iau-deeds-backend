@@ -112,6 +112,24 @@ try {
   assert.equal(unregistered.data.buildingId,null);
   assert.equal((await request('/maps/'+c1.id+'/features',buildings)).status,404);
   assert.equal(await prisma.auditLog.count({where:{entity:'map_point_link',entityId:linked.data.id}}),1);
+  const vertices=[[.1,.1],[.2,.1],[.2,.2],[.1,.2]];
+  const patch=async(actor,body,id=linked.data.id)=>{
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/digital-twin/maps/'+c1.id+'/features/'+id+'/geometry',{method:'PATCH',headers:{'content-type':'application/json',...(actor?{authorization:'Bearer '+signAccessToken(actor)}:{})},body:JSON.stringify(body)});
+    return {status:r.status,data:await r.json()};
+  };
+  const editInput={vertices,expectedUpdatedAt:linked.data.updatedAt,confirmed:true};
+  assert.equal((await patch(buildings,editInput)).status,403);
+  assert.equal((await patch(admin,{...editInput,vertices:[[.1,.1],[.2,.2],[.1,.2],[.2,.1]]})).status,400);
+  const edited=await patch(admin,editInput);
+  assert.equal(edited.status,200,JSON.stringify(edited.data));
+  assert.equal(edited.data.buildingId,west.id);
+  assert.equal(edited.data.geometry.type,'Polygon');
+  assert.equal((await patch(admin,editInput)).status,409);
+  const polygon=await post(admin,{kind:'unregistered',label:'Polygon fixture',vertices:[[.5,.5],[.6,.5],[.6,.6]],confirmed:true});
+  assert.equal(polygon.status,201,JSON.stringify(polygon.data));
+  assert.equal(polygon.data.geometry.type,'Polygon');
+  assert.equal(await prisma.auditLog.count({where:{entity:'map_geometry',entityId:linked.data.id}}),1);
+  await prisma.auditLog.deleteMany({where:{entityId:{in:[linked.data.id,polygon.data.id]},module:'digital_twin'}});
   await prisma.auditLog.deleteMany({where:{entity:'map_point_link',entityId:{in:[linked.data.id,unregistered.data.id]}}});
   await prisma.digitalTwinFeature.deleteMany({where:{mapId:c1.id}});
   await prisma.digitalTwinMap.delete({where:{id:c1.id}});
