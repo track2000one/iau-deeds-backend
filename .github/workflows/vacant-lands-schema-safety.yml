@@ -46,6 +46,11 @@ jobs:
           const statements = sql.split('\n').filter((line) => !line.trimStart().startsWith('--')).join('\n');
           console.log('Prisma schema diff (SQL statements only):\n' + statements.slice(0, 16000));
           const normalizedSql = statements.trim().replace(/\s+/g, ' ');
+          // A CI-only change (or an already applied additive migration) has no SQL diff.
+          if (!normalizedSql) {
+            console.log('No schema changes detected.');
+            process.exit(0);
+          }
           // Carefully scoped exception: replace the *unique index*, not any rows
           // or columns. The new composite index must be created in the same diff.
           const expectedBuildingConstraintSwap =
