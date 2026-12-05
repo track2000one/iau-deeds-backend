@@ -6,6 +6,8 @@ import { validateDigitalTwinGeometry } from '../services/digitalTwinGeometry.ser
 
 import { validateDraftPolygon } from '../services/digitalTwinDraftPolygon.service.js';
 
+import { propertyIntegration } from '../services/digitalTwinIntegration.service.js';
+
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
   Boolean(user?.permissions?.some(p => p.module === module && p.canView));
@@ -172,5 +174,13 @@ router.patch('/maps/:id/features/:featureId/geometry',adminOnly,async(req,res,ne
     },{timeout:15000});
     res.json(updated);
   }catch(e){if(e?.status>=400&&e.status<500)return res.status(e.status).json({message:e.message});next(e);}
+});
+router.get('/properties/:kind/:id/integration',async(req,res,next)=>{
+  try{
+    const result=await propertyIntegration(prisma,req.authUser,req.params.kind,req.params.id);
+    res.set('Cache-Control','private, no-store');
+    if(result.status!==200)return res.status(result.status).json({message:result.message});
+    res.json(result.data);
+  }catch(e){if(e?.code==='P2021')return res.status(503).json({message:'سجل العقار غير مهيأ في قاعدة البيانات'});next(e);}
 });
 export default router;
