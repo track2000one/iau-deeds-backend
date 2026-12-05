@@ -21,6 +21,7 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
       CONSTRAINT "DigitalTwinMap_coordinateSpace_check" CHECK ("coordinateSpace" IN ('image_normalized', 'wgs84')),
       CONSTRAINT "DigitalTwinMap_status_check" CHECK ("status" IN ('draft', 'published', 'archived'))
     )`;
+    await tx.$executeRaw`ALTER TABLE "DigitalTwinMap" ADD COLUMN IF NOT EXISTS "sourceBytes" BYTEA, ADD COLUMN IF NOT EXISTS "sourceSha256" TEXT`;
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS "DigitalTwinFeature" (
       "id" TEXT PRIMARY KEY,
       "mapId" TEXT NOT NULL REFERENCES "DigitalTwinMap"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
