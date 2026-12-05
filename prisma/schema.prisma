@@ -2530,6 +2530,8 @@ model DigitalTwinMap {
   campus           String
   coordinateSpace  String   @default("image_normalized")
   sourceName       String?
+  sourceBytes      Bytes?
+  sourceSha256     String?
   imageWidth       Int?
   imageHeight      Int?
   calibration      Json?
