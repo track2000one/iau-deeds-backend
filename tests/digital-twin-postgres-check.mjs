@@ -84,6 +84,38 @@ try {
   assert.equal(await prisma.digitalTwinMap.count({where:{code:'C1-WEST'}}),0);
   assert.equal((await request('/maps/'+map.id+'/source',admin)).status,404);
   assert.equal((await request('/maps/'+draft.id+'/source',buildings)).status,404);
+  // Synthetic C1 fixture is confined to this disposable database.
+  const c1=await prisma.digitalTwinMap.create({data:{code:'C1-WEST',name:'C1 test',campus:'الحرم الغربي',sourceSha256:'1b8a5941c69fa80f7b6fd7ab886501d0b53ece07ca39676a0812603251bc3221',sourceBytes:Buffer.from('test fixture')}});
+  const west=await prisma.mosqueBuilding.create({data:{buildingNumber:tag+'-west',deedId:deed.id,campusLocation:'الحرم الغربي'}});
+  const post=async(actor,body)=>{
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/digital-twin/maps/'+c1.id+'/point-links',{method:'POST',headers:{'content-type':'application/json',...(actor?{authorization:'Bearer '+signAccessToken(actor)}:{})},body:JSON.stringify(body)});
+    return {status:r.status,data:await r.json()};
+  };
+  const input={kind:'building',recordId:west.id,coordinates:[0.4,0.5],confirmed:true};
+  assert.equal((await post(null,input)).status,401);
+  assert.equal((await post(buildings,input)).status,403);
+  assert.equal((await post(admin,{...input,confirmed:false})).status,400);
+  assert.equal((await post(admin,{...input,recordId:building.id})).status,409);
+  assert.equal((await post(admin,{...input,recordId:'missing'})).status,404);
+  assert.equal((await post(admin,{...input,coordinates:[2,0.5]})).status,400);
+  const options=await request('/maps/'+c1.id+'/link-options',admin);
+  assert.equal(options.status,200);
+  assert.ok(options.data.buildings.some(b=>b.id===west.id&&!b.linked));
+  const linked=await post(admin,input);
+  assert.equal(linked.status,201,JSON.stringify(linked.data));
+  assert.equal(linked.data.buildingId,west.id);
+  assert.equal(linked.data.status,'draft');
+  assert.equal((await post(admin,input)).status,409);
+  assert.equal((await post(admin,{kind:'unregistered',label:'Test',coordinates:input.coordinates,confirmed:true})).status,409);
+  const unregistered=await post(admin,{kind:'unregistered',label:'Test',coordinates:[0.6,0.7],confirmed:true});
+  assert.equal(unregistered.status,201);
+  assert.equal(unregistered.data.buildingId,null);
+  assert.equal((await request('/maps/'+c1.id+'/features',buildings)).status,404);
+  assert.equal(await prisma.auditLog.count({where:{entity:'map_point_link',entityId:linked.data.id}}),1);
+  await prisma.auditLog.deleteMany({where:{entity:'map_point_link',entityId:{in:[linked.data.id,unregistered.data.id]}}});
+  await prisma.digitalTwinFeature.deleteMany({where:{mapId:c1.id}});
+  await prisma.digitalTwinMap.delete({where:{id:c1.id}});
+  await prisma.mosqueBuilding.delete({where:{id:west.id}});
   console.log('GIS bootstrap, idempotence, constraints, unchanged registry counts and API permission isolation passed.');
   // Clean synthetic fixtures only; the legacy simulation drops the empty test tables next.
   await prisma.digitalTwinFeature.deleteMany({where:{mapId:map.id}});
