@@ -12,6 +12,7 @@ import { syncScheduledTransactionReports } from './services/transactionReports.s
 import { syncScheduledTransactionBackups } from './services/transactionBackup.service.js';
 import { backfillEvidenceAuditMirror } from './services/accountingEvidenceAudit.service.js';
 import { prisma } from './prisma.js';
+import { ensureAssetFinancialColumns } from './services/digitalTwinReadiness.service.js';
 import { ensureDigitalTwinFoundation } from './services/digitalTwinFoundation.service.js';
 
 const port = Number(process.env.PORT || 8080);
@@ -21,6 +22,7 @@ const startServer = async () => {
   // prisma db push here: it may reconcile unrelated schemas in production.
   // IF NOT EXISTS makes repeat deploys safe; existing records are untouched.
   await prisma.$executeRawUnsafe('ALTER TABLE "MosqueBuilding" ADD COLUMN IF NOT EXISTS "documents" JSONB');
+  await ensureAssetFinancialColumns(prisma);
   await ensureDigitalTwinFoundation(prisma);
   await ensureBootstrapAdmin();
   await ensureOrganizationStorage();
