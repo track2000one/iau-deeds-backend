@@ -86,6 +86,22 @@ const westCampus=value=>{
   const n=String(value??'').normalize('NFKC').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim();
   return ['الغربي','الحرم الغربي','الحرم الجامعي الغربي','الراكة - الحرم الغربي','الراكة – الحرم الغربي','الراكة — الحرم الغربي','C1','C1-WEST'].includes(n);
 };
+router.get('/maps/:id/link-options',adminOnly,async(req,res,next)=>{
+  try{
+    const map=await prisma.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true}});
+    if(!map)return res.status(409).json({message:'مخطط C1 غير متوفر للربط'});
+    const [rows,links,availability]=await Promise.all([
+      prisma.mosqueBuilding.findMany({where:{deedId:{not:null},NOT:{buildingNumber:{startsWith:'IMP-'}}},select:{id:true,name:true,buildingNumber:true,campusLocation:true,city:true,district:true,deed:{select:{deedNumber:true}}},orderBy:[{buildingNumber:'asc'},{id:'asc'}]}),
+      prisma.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']}},select:{buildingId:true,vacantLandId:true}}),
+      prisma.$queryRaw`SELECT to_regclass('public."VacantLand"') IS NOT NULL AS available`
+    ]);
+    const linkedBuildings=new Set(links.map(l=>l.buildingId)),linkedLands=new Set(links.map(l=>l.vacantLandId));
+    const buildings=rows.filter(b=>westCampus(b.campusLocation)).map(b=>({...b,linked:linkedBuildings.has(b.id)}));
+    const landAvailable=Boolean(availability[0]?.available);
+    const lands=landAvailable?(await prisma.vacantLand.findMany({where:{status:'VERIFIED_VACANT'},select:{id:true,code:true,name:true,campus:true,deed:{select:{deedNumber:true}}},orderBy:{code:'asc'}})).filter(l=>westCampus(l.campus)).map(l=>({...l,linked:linkedLands.has(l.id)})):[];
+    res.json({buildings,lands,landAvailable});
+  }catch(e){next(e);}
+});
 router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
   const parsed=linkInput.safeParse(req.body);
   if(!parsed.success)return res.status(400).json({message:'حدد موقعًا صالحًا وسجلًا واضحًا وأكد المطابقة'});
