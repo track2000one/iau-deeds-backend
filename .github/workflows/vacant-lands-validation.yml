@@ -64,5 +64,7 @@ jobs:
           # No CASCADE; this workflow uses the disposable localhost database above.
           printf 'DROP TABLE public."DigitalTwinFeature"; DROP TABLE public."DigitalTwinMap"; DROP TABLE public."VacantLand"; DROP TYPE public."VacantLandStatus";' |
             npx prisma db execute --stdin --schema prisma/schema.prisma
+      - name: Verify GIS startup with missing VacantLand table (production compatibility)
+        run: node tests/digital-twin-legacy-postgres-check.mjs
       - name: Verify read-only deed preflight and blocked commits before migration
         run: node tests/vacant-land-preflight-no-table.mjs
