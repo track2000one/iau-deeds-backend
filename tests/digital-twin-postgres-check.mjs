@@ -131,6 +131,26 @@ try {
   assert.equal(await prisma.auditLog.count({where:{entity:'map_geometry',entityId:linked.data.id}}),1);
   await prisma.auditLog.deleteMany({where:{entityId:{in:[linked.data.id,polygon.data.id]},module:'digital_twin'}});
   await prisma.auditLog.deleteMany({where:{entity:'map_point_link',entityId:{in:[linked.data.id,unregistered.data.id]}}});
+  // Enterprise integration: exact identity and shared deed context are distinct.
+  const directAsset=await prisma.asset.create({data:{name:'Direct GIS asset',category:'test',excelPayload:{centralBuildingId:west.id}}});
+  const otherAsset=await prisma.asset.create({data:{name:'Unlinked GIS asset',category:'test',buildingNumber:west.buildingNumber}});
+  const integrationPath='/properties/building/'+west.id+'/integration';
+  const adminLinks=await request(integrationPath,admin);
+  assert.equal(adminLinks.status,200,JSON.stringify(adminLinks.data));
+  assert.equal(adminLinks.data.sections.assets.state,'ready');
+  assert.deepEqual(adminLinks.data.sections.assets.items.map(a=>a.id),[directAsset.id]);
+  assert.equal(adminLinks.data.sections.lands.items.some(a=>a.id===land.id),true);
+  assert.equal(adminLinks.data.scope.related,'shared_deed_only');
+  const limited=await request(integrationPath,buildings);
+  assert.equal(limited.status,200);
+  assert.equal(limited.data.sections.assets.state,'restricted');
+  assert.equal(limited.data.sections.lands.state,'restricted');
+  assert.equal(limited.data.sections.fieldVisits.state,'restricted');
+  assert.deepEqual(limited.data.sections.deeds.items,[]);
+  assert.equal((await request(integrationPath,lands)).status,403);
+  assert.equal((await request(integrationPath)).status,401);
+  assert.equal((await request('/properties/building/missing/integration',admin)).status,404);
+  await prisma.asset.deleteMany({where:{id:{in:[directAsset.id,otherAsset.id]}}});
   await prisma.digitalTwinFeature.deleteMany({where:{mapId:c1.id}});
   await prisma.digitalTwinMap.delete({where:{id:c1.id}});
   await prisma.mosqueBuilding.delete({where:{id:west.id}});
