@@ -3,6 +3,7 @@
 export const ensureDigitalTwinFoundation = async (prisma) => {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(18450101)::text AS locked`;
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS "DigitalTwinMap" (
       "id" TEXT PRIMARY KEY,
       "code" TEXT NOT NULL UNIQUE,
@@ -29,7 +30,7 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
       "sourceName" TEXT,
       "status" TEXT NOT NULL DEFAULT 'draft',
       "buildingId" TEXT REFERENCES "MosqueBuilding"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
-      "vacantLandId" TEXT REFERENCES "VacantLand"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      "vacantLandId" TEXT,
       "createdBy" TEXT,
       "updatedBy" TEXT,
       "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -60,6 +61,18 @@ export const ensureDigitalTwinFoundation = async (prisma) => {
       END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_status_check') THEN
         ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_status_check" CHECK ("status" IN ('draft', 'published', 'archived'));
+      END IF;
+      -- Legacy production has not yet applied the independent VacantLand migration.
+      -- Never create or change that module here. Until its table exists, block all land links.
+      IF to_regclass('"VacantLand"') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_vacantLandId_fkey') THEN
+          ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_vacantLandId_fkey" FOREIGN KEY ("vacantLandId") REFERENCES "VacantLand"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+        END IF;
+        ALTER TABLE "DigitalTwinFeature" DROP CONSTRAINT IF EXISTS "DigitalTwinFeature_vacant_land_unavailable_check";
+      ELSE
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '"DigitalTwinFeature"'::regclass AND conname = 'DigitalTwinFeature_vacant_land_unavailable_check') THEN
+          ALTER TABLE "DigitalTwinFeature" ADD CONSTRAINT "DigitalTwinFeature_vacant_land_unavailable_check" CHECK ("vacantLandId" IS NULL);
+        END IF;
       END IF;
     END $gis$`;
     await tx.$executeRaw`CREATE INDEX IF NOT EXISTS "DigitalTwinMap_campus_status_idx" ON "DigitalTwinMap"("campus", "status")`;
