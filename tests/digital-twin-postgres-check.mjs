@@ -151,6 +151,28 @@ try {
   assert.equal((await request(integrationPath)).status,401);
   assert.equal((await request('/properties/building/missing/integration',admin)).status,404);
   await prisma.asset.deleteMany({where:{id:{in:[directAsset.id,otherAsset.id]}}});
+  const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3+iiigD//2Q==','base64');
+  const uploadCampus=async(actor,campus,bytes=jpeg,confirmed='true')=>{
+    const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/digital-twin/maps/campus-source?campus='+encodeURIComponent(campus)+'&confirmed='+confirmed,{method:'POST',headers:{'content-type':'image/jpeg',authorization:'Bearer '+signAccessToken(actor)},body:bytes});
+    return {status:r.status,data:await r.json()};
+  };
+  assert.equal((await uploadCampus(buildings,'الريان')).status,403);
+  assert.equal((await uploadCampus(admin,'الحرم الغربي')).status,400);
+  assert.equal((await uploadCampus(admin,'الريان',Buffer.from('fake'))).status,400);
+  assert.equal((await uploadCampus(admin,'الريان',jpeg,'false')).status,400);
+  const eastMap=await uploadCampus(admin,'الحرم الجامعي الشرقي');
+  assert.equal(eastMap.status,201,JSON.stringify(eastMap.data));
+  assert.equal(eastMap.data.imageWidth,16);assert.equal(eastMap.data.imageHeight,12);
+  assert.equal((await uploadCampus(admin,'الحرم الشرقي')).status,409);
+  assert.equal((await uploadCampus(admin,'الريان')).status,409);
+  const eastOptions=await request('/maps/'+eastMap.data.id+'/link-options',admin);
+  assert.equal(eastOptions.status,200);
+  assert.ok(!eastOptions.data.buildings.some(b=>b.id===west.id));
+  const src=await fetch('http://127.0.0.1:'+server.address().port+'/api/digital-twin/maps/'+eastMap.data.id+'/source',{headers:{authorization:'Bearer '+signAccessToken(admin)}});
+  assert.equal(src.status,200);assert.deepEqual(Buffer.from(await src.arrayBuffer()),jpeg);
+  assert.equal((await request('/maps/'+eastMap.data.id+'/features',buildings)).status,404);
+  await prisma.auditLog.deleteMany({where:{entityId:eastMap.data.id,module:'digital_twin'}});
+  await prisma.digitalTwinMap.delete({where:{id:eastMap.data.id}});
   await prisma.digitalTwinFeature.deleteMany({where:{mapId:c1.id}});
   await prisma.digitalTwinMap.delete({where:{id:c1.id}});
   await prisma.mosqueBuilding.delete({where:{id:west.id}});

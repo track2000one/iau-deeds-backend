@@ -8,6 +8,8 @@ import { validateDraftPolygon } from '../services/digitalTwinDraftPolygon.servic
 
 import { propertyIntegration } from '../services/digitalTwinIntegration.service.js';
 
+import { campusCatalog, campusKey, campusCode, sameCampus, editableCampusMap, jpegDimensions } from '../services/digitalTwinCampus.service.js';
+
 const router = Router();
 const canView = (user, module) => user?.role === 'admin' ||
   Boolean(user?.permissions?.some(p => p.module === module && p.canView));
@@ -24,8 +26,9 @@ router.get('/maps', async (req, res, next) => {
   try {
     const maps = await prisma.digitalTwinMap.findMany({
       where: { status: visibleStatus(req.authUser) }, select: mapSelect,
-      orderBy: [{ campus: 'asc' }, { code: 'asc' }], take: 100,
+      orderBy: [{ campus: 'asc' }, { code: 'asc' }], take: 101,
     });
+    if(maps.length>100)return res.status(409).json({message:'تجاوز عدد الخرائط الحد الحالي'});
     res.json({ maps, capabilities: { imageNormalized: true, wgs84: true, editing: req.authUser.role === 'admin', pointLinking: req.authUser.role === 'admin', surveyMeasurements: false } });
   } catch (error) { next(error); }
 });
@@ -48,10 +51,35 @@ router.post('/maps/c1-source', (req,res,next)=>{
     return res.status(201).json(map);
   }catch(e){if(e?.code==='P2002')return res.status(409).json({message:'مخطط C1 مسجل مسبقًا'});next(e);}
 });
+// Additional campuses use an immutable administrator-confirmed original JPEG.
+router.post('/maps/campus-source', (req,res,next)=>req.authUser.role==='admin'?next():res.status(403).json({message:'رفع المخطط متاح للمسؤول فقط'}),raw({type:'image/jpeg',limit:'5mb',inflate:false}),async(req,res,next)=>{
+  try{
+    const input=z.object({campus:z.string().trim().min(1).max(250),confirmed:z.literal('true')}).strict().safeParse(req.query);
+    if(!input.success)return res.status(400).json({message:'حدد النطاق وأكد مطابقة المخطط الأصلي'});
+    const requested=input.data.campus,key=campusKey(requested);
+    if(!key||key==='west')return res.status(400).json({message:'للحرم الغربي استخدم رفع C1 الأصلي المعتمد'});
+    const known=campusCatalog.find(c=>c.key===key);
+    const registered=known?null:await prisma.mosqueBuilding.findFirst({where:{campusLocation:requested,deedId:{not:null},NOT:{buildingNumber:{startsWith:'IMP-'}}},select:{campusLocation:true}});
+    if(!known&&!registered)return res.status(400).json({message:'النطاق غير موجود في السجل المركزي'});
+    const campus=known?.name||registered.campusLocation;
+    const {width,height}=jpegDimensions(req.body);
+    const sha=createHash('sha256').update(req.body).digest('hex'),code=campusCode(campus);
+    if(sha===C1_SHA)return res.status(409).json({message:'هذا الملف يخص مخطط C1 الأصلي'});
+    const map=await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(18450102)::text AS locked`;
+      if(await tx.digitalTwinMap.findFirst({where:{OR:[{code},{sourceSha256:sha}]},select:{id:true}}))fail(409,'النطاق أو ملف المخطط مسجل مسبقًا');
+      if(await tx.digitalTwinMap.count()>=100)fail(409,'بلغ عدد الخرائط الحد المسموح');
+      const created=await tx.digitalTwinMap.create({data:{code,name:'مخطط '+campus,campus,coordinateSpace:'image_normalized',sourceName:code+'.jpeg',imageWidth:width,imageHeight:height,sourceBytes:req.body,sourceSha256:sha,status:'draft',createdBy:req.authUser.id},select:mapSelect});
+      await tx.auditLog.create({data:{userId:req.authUser.id,username:req.authUser.username,userRole:req.authUser.role,action:'create',module:'digital_twin',entity:'campus_map',entityId:created.id,entityLabel:created.name,description:'إدراج مخطط نطاق جامعي كمسودة بعد تأكيد المسؤول',details:{campus,sha256:sha,bytes:req.body.length,width,height}}});
+      return created;
+    });
+    res.status(201).json(map);
+  }catch(e){if(e?.status>=400&&e.status<500)return res.status(e.status).json({message:e.message});if(e?.code==='P2002')return res.status(409).json({message:'النطاق مسجل مسبقًا'});next(e);}
+});
 router.get('/maps/:id/source', async(req,res,next)=>{
   try{
-    const map=await prisma.digitalTwinMap.findFirst({where:{id:req.params.id,status:visibleStatus(req.authUser),coordinateSpace:'image_normalized',sourceSha256:C1_SHA},select:{sourceBytes:true}});
-    if(!map?.sourceBytes)return res.status(404).json({message:'مصدر المخطط غير متوفر'});
+    const map=await prisma.digitalTwinMap.findFirst({where:{id:req.params.id,status:visibleStatus(req.authUser),coordinateSpace:'image_normalized',sourceSha256:{not:null}},select:{sourceBytes:true,sourceSha256:true,code:true,campus:true}});
+    if(!map?.sourceBytes||map.code!==campusCode(map.campus)||createHash('sha256').update(map.sourceBytes).digest('hex')!==map.sourceSha256||(map.code==='C1-WEST'&&map.sourceSha256!==C1_SHA))return res.status(404).json({message:'مصدر المخطط غير متوفر'});
     res.set('Cache-Control','private, no-store');
     res.set('X-Content-Type-Options','nosniff');
     res.type('image/jpeg').send(Buffer.from(map.sourceBytes));
@@ -88,23 +116,21 @@ const linkInput=z.object({
 }).strict().refine(v=>Boolean(v.coordinates)!==Boolean(v.vertices));
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const adminOnly=(req,res,next)=>req.authUser.role==='admin'?next():res.status(403).json({message:'الربط المكاني متاح للمسؤول فقط'});
-const westCampus=value=>{
-  const n=String(value??'').normalize('NFKC').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/\s+/g,' ').trim();
-  return ['الغربي','الحرم الغربي','الحرم الجامعي الغربي','الراكة - الحرم الغربي','الراكة – الحرم الغربي','الراكة — الحرم الغربي','C1','C1-WEST'].includes(n);
-};
+const draftMapWhere=id=>({id,status:'draft',coordinateSpace:'image_normalized',sourceSha256:{not:null},sourceBytes:{not:null}});
+const validDraft=map=>editableCampusMap(map)&&(map.code!=='C1-WEST'||map.sourceSha256===C1_SHA);
 router.get('/maps/:id/link-options',adminOnly,async(req,res,next)=>{
   try{
-    const map=await prisma.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true}});
-    if(!map)return res.status(409).json({message:'مخطط C1 غير متوفر للربط'});
+    const map=await prisma.digitalTwinMap.findFirst({where:draftMapWhere(req.params.id),select:{id:true,code:true,campus:true,status:true,coordinateSpace:true,sourceSha256:true}});
+    if(!validDraft(map))return res.status(409).json({message:'المخطط غير متوفر للربط'});
     const [rows,links,availability]=await Promise.all([
       prisma.mosqueBuilding.findMany({where:{deedId:{not:null},NOT:{buildingNumber:{startsWith:'IMP-'}}},select:{id:true,name:true,buildingNumber:true,campusLocation:true,city:true,district:true,deed:{select:{deedNumber:true}}},orderBy:[{buildingNumber:'asc'},{id:'asc'}]}),
       prisma.digitalTwinFeature.findMany({where:{mapId:map.id,status:{in:['draft','published']}},select:{buildingId:true,vacantLandId:true}}),
       prisma.$queryRaw`SELECT to_regclass('public."VacantLand"') IS NOT NULL AS available`
     ]);
     const linkedBuildings=new Set(links.map(l=>l.buildingId)),linkedLands=new Set(links.map(l=>l.vacantLandId));
-    const buildings=rows.filter(b=>westCampus(b.campusLocation)).map(b=>({...b,linked:linkedBuildings.has(b.id)}));
+    const buildings=rows.filter(b=>sameCampus(b.campusLocation,map.campus)).map(b=>({...b,linked:linkedBuildings.has(b.id)}));
     const landAvailable=Boolean(availability[0]?.available);
-    const lands=landAvailable?(await prisma.vacantLand.findMany({where:{status:'VERIFIED_VACANT'},select:{id:true,code:true,name:true,campus:true,deed:{select:{deedNumber:true}}},orderBy:{code:'asc'}})).filter(l=>westCampus(l.campus)).map(l=>({...l,linked:linkedLands.has(l.id)})):[];
+    const lands=landAvailable?(await prisma.vacantLand.findMany({where:{status:'VERIFIED_VACANT'},select:{id:true,code:true,name:true,campus:true,deed:{select:{deedNumber:true}}},orderBy:{code:'asc'}})).filter(l=>sameCampus(l.campus,map.campus)).map(l=>({...l,linked:linkedLands.has(l.id)})):[];
     res.json({buildings,lands,landAvailable});
   }catch(e){next(e);}
 });
@@ -116,8 +142,8 @@ router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
     const result=await prisma.$transaction(async tx=>{
       // Serialize link creation on this map, including repeated requests.
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${req.params.id})::bigint)::text AS locked`;
-      const map=await tx.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',coordinateSpace:'image_normalized',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true,sourceName:true}});
-      if(!map)fail(409,'مخطط C1 الأصلي غير متوفر كمسودة قابلة للربط');
+      const map=await tx.digitalTwinMap.findFirst({where:draftMapWhere(req.params.id),select:{id:true,code:true,campus:true,status:true,coordinateSpace:true,sourceSha256:true,sourceName:true}});
+      if(!validDraft(map))fail(409,'المخطط الأصلي غير متوفر كمسودة قابلة للربط');
       const coordinates=input.coordinates?.map(v=>Math.round(v*1000000)/1000000);
       const geometry=input.vertices?validateDraftPolygon(input.vertices):validateDigitalTwinGeometry({type:'Point',coordinates},'image_normalized');
       let buildingId=null,vacantLandId=null,label=input.label??null;
@@ -128,14 +154,14 @@ router.post('/maps/:id/point-links',adminOnly,async(req,res,next)=>{
         if(input.kind==='building'){
           const b=await tx.mosqueBuilding.findUnique({where:{id:input.recordId},select:{id:true,name:true,buildingNumber:true,campusLocation:true,deedId:true}});
           if(!b||!b.deedId||b.buildingNumber.startsWith('IMP-'))fail(404,'المبنى المعتمد غير متوفر');
-          if(!westCampus(b.campusLocation))fail(409,'موقع المبنى في السجل لا يطابق نطاق الحرم الغربي C1؛ راجع بياناته');
+          if(!sameCampus(b.campusLocation,map.campus))fail(409,'موقع المبنى في السجل لا يطابق نطاق المخطط المحدد؛ راجع بياناته');
           buildingId=b.id;label=[b.buildingNumber,b.name].filter(Boolean).join(' — ');
         }else{
           const [availability]=await tx.$queryRaw`SELECT to_regclass('public."VacantLand"') IS NOT NULL AS available`;
           if(!availability?.available)fail(409,'ربط الأراضي الشاغرة غير متاح قبل تهيئة جدولها في الإنتاج');
           const land=await tx.vacantLand.findUnique({where:{id:input.recordId},select:{id:true,code:true,name:true,campus:true,status:true}});
           if(!land)fail(404,'الأرض غير متوفرة');
-          if(!westCampus(land.campus))fail(409,'الأرض لا تطابق نطاق الحرم الغربي C1');
+          if(!sameCampus(land.campus,map.campus))fail(409,'الأرض لا تطابق نطاق المخطط المحدد');
           if(land.status!=='VERIFIED_VACANT')fail(409,'الأرض غير معتمدة كشاغرة');
           vacantLandId=land.id;label=[land.code,land.name].join(' — ');
         }
@@ -161,8 +187,8 @@ router.patch('/maps/:id/features/:featureId/geometry',adminOnly,async(req,res,ne
     const geometry=validateDraftPolygon(parsed.data.vertices);
     const updated=await prisma.$transaction(async tx=>{
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${req.params.id})::bigint)::text AS locked`;
-      const map=await tx.digitalTwinMap.findFirst({where:{id:req.params.id,code:'C1-WEST',status:'draft',coordinateSpace:'image_normalized',sourceSha256:C1_SHA,sourceBytes:{not:null}},select:{id:true}});
-      if(!map)fail(409,'المخطط ليس مسودة قابلة للتعديل');
+      const map=await tx.digitalTwinMap.findFirst({where:draftMapWhere(req.params.id),select:{id:true,code:true,campus:true,status:true,coordinateSpace:true,sourceSha256:true}});
+      if(!validDraft(map))fail(409,'المخطط ليس مسودة قابلة للتعديل');
       const old=await tx.digitalTwinFeature.findFirst({where:{id:req.params.featureId,mapId:map.id,status:'draft'}});
       if(!old)fail(404,'الشكل غير متوفر كمسودة');
       if(old.updatedAt.toISOString()!==parsed.data.expectedUpdatedAt)fail(409,'تم تعديل الشكل من مستخدم آخر؛ حدّث الخريطة');
