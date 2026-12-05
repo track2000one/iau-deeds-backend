@@ -150,6 +150,28 @@ try {
   assert.equal((await request(integrationPath,lands)).status,403);
   assert.equal((await request(integrationPath)).status,401);
   assert.equal((await request('/properties/building/missing/integration',admin)).status,404);
+  await prisma.asset.update({where:{id:directAsset.id},data:{netBookValue:'125.1234',accumulatedDepreciation:'0'}});
+  await prisma.asset.update({where:{id:otherAsset.id},data:{netBookValue:'9999'}});
+  const historicAsset=await prisma.asset.create({data:{name:'Historic GIS asset',category:'test',isInCurrentCycle:false,excelPayload:{centralBuildingId:west.id},netBookValue:'999'}});
+  const intelPath='/properties/building/'+west.id+'/intelligence';
+  const intel=await request(intelPath,admin);
+  assert.equal(intel.status,200,JSON.stringify(intel.data));
+  assert.equal(intel.data.finance.state,'ready');
+  assert.equal(intel.data.finance.count,1);
+  assert.equal(intel.data.finance.metrics.find(m=>m.key==='netBookValue').value,'125.1234');
+  assert.equal(intel.data.finance.metrics.find(m=>m.key==='accumulatedDepreciation').value,'0');
+  assert.equal(intel.data.finance.metrics.find(m=>m.key==='residualValue').value,null);
+  assert.equal(intel.data.finance.metrics.find(m=>m.key==='residualValue').missing,1);
+  assert.equal(intel.data.scope.historicalValuation,false);
+  assert.ok(intel.data.timeline.registry.some(e=>e.type==='created'));
+  const limitedIntel=await request(intelPath,buildings);
+  assert.equal(limitedIntel.status,200);
+  assert.equal(limitedIntel.data.finance.state,'restricted');
+  assert.equal(limitedIntel.data.timeline.geometry.state,'restricted');
+  assert.equal(limitedIntel.data.investments.state,'restricted');
+  assert.equal((await request(intelPath,lands)).status,403);
+  assert.equal((await request(intelPath)).status,401);
+  await prisma.asset.delete({where:{id:historicAsset.id}});
   await prisma.asset.deleteMany({where:{id:{in:[directAsset.id,otherAsset.id]}}});
   const jpeg=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3+iiigD//2Q==','base64');
   const uploadCampus=async(actor,campus,bytes=jpeg,confirmed='true')=>{
